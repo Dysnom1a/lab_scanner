@@ -31,7 +31,7 @@ pub struct LayoutReconstructionResult {
 
 /// Stage 1: Geometric layout clustering & intra-row column anchor splitting.
 pub fn reconstruct_layout(blocks: &[OcrBlock]) -> LayoutReconstructionResult {
-    let valid_blocks: Vec<&OcrBlock> = blocks
+    let mut valid_blocks: Vec<&OcrBlock> = blocks
         .iter()
         .filter(|b| !b.text.trim().is_empty() && b.bbox.len() == 4)
         .collect();
@@ -42,6 +42,21 @@ pub fn reconstruct_layout(blocks: &[OcrBlock]) -> LayoutReconstructionResult {
             detected_date: None,
         };
     }
+
+    // Drop duplicate OCR blocks at the same spatial location so a single row
+    // never concatenates or emits duplicate tokens.
+    let mut deduped_blocks: Vec<&OcrBlock> = Vec::with_capacity(valid_blocks.len());
+    for b in valid_blocks.drain(..) {
+        let is_spatial_dup = deduped_blocks.iter().any(|existing| {
+            existing.text.trim() == b.text.trim()
+                && (existing.x_min() - b.x_min()).abs() < 5.0
+                && (existing.y_center() - b.y_center()).abs() < 5.0
+        });
+        if !is_spatial_dup {
+            deduped_blocks.push(b);
+        }
+    }
+    let valid_blocks = deduped_blocks;
 
     let date_re = Regex::new(r"(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})").unwrap();
     let mut detected_date: Option<String> = None;
@@ -194,6 +209,10 @@ pub fn reconstruct_layout(blocks: &[OcrBlock]) -> LayoutReconstructionResult {
             score_sum += b.score;
         }
 
+        if is_non_lab_metadata_row(&raw_name, raw_unit.as_deref(), ref_range_raw.as_deref()) {
+            continue;
+        }
+
         rows.push(ReconstructedRow {
             raw_name,
             operator_symbol,
@@ -228,6 +247,105 @@ fn extract_posture(text: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Filters out report header/footer/metadata key-value rows (e.g. `样本号: 5`,
+/// `年龄: 42`, `住院号: 100234`, `第 1 页`) whose numeric token was matched by
+/// `anchor_re` in `reconstruct_layout`.
+fn is_non_lab_metadata_row(
+    raw_name: &str,
+    raw_unit: Option<&str>,
+    ref_range_raw: Option<&str>,
+) -> bool {
+    let trimmed = raw_name.trim();
+    let has_colon_suffix = trimmed.ends_with(':') || trimmed.ends_with('：');
+    let label = trimmed
+        .trim_end_matches(|c: char| c == ':' || c == '：' || c.is_whitespace())
+        .to_lowercase();
+
+    let has_alpha_or_cjk = label
+        .chars()
+        .any(|c| c.is_ascii_alphabetic() || ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    if !has_alpha_or_cjk {
+        return true;
+    }
+
+    if matches!(
+        (label.as_str(), raw_unit),
+        ("第" | "共", Some("页"))
+    ) || (label.starts_with('第') && label.ends_with('页'))
+    {
+        return true;
+    }
+
+    const METADATA_EXACT_LABELS: &[&str] = &[
+        "样本号",
+        "标本号",
+        "样品号",
+        "条码号",
+        "条形码",
+        "流水号",
+        "申请单号",
+        "检验单号",
+        "报告单号",
+        "住院号",
+        "门诊号",
+        "病历号",
+        "就诊号",
+        "登记号",
+        "体检号",
+        "卡号",
+        "床号",
+        "病床号",
+        "年龄",
+        "性别",
+        "姓名",
+        "患者姓名",
+        "科别",
+        "科室",
+        "病区",
+        "送检医生",
+        "申请医生",
+        "检验者",
+        "审核者",
+        "核对者",
+        "报告者",
+        "采样时间",
+        "采集时间",
+        "送检时间",
+        "接收时间",
+        "报告时间",
+        "核收时间",
+        "打印时间",
+        "采样日期",
+        "报告日期",
+        "页码",
+        "电话",
+        "联系电话",
+        "临床诊断",
+        "诊断",
+        "备注",
+        "说明",
+        "标本类型",
+        "样本类型",
+        "标本状态",
+        "样本状态",
+        "编号",
+        "id",
+        "no",
+        "sample",
+        "sample no",
+        "sample id",
+        "patient id",
+        "bed",
+        "age",
+        "page",
+    ];
+    if METADATA_EXACT_LABELS.iter().any(|&m| label == m) {
+        return true;
+    }
+
+    has_colon_suffix && raw_unit.is_none() && ref_range_raw.is_none()
 }
 
 pub struct EntityMatchResult {

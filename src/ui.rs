@@ -30,26 +30,42 @@ pub fn chip_button(
     selected: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let is_selected = computed(selected);
     button()
         .on_press(on_press)
-        .selected(selected)
+        .selected(move || is_selected.get())
         .h_8()
         .px_3()
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
         .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().secondary)
-        .selected_style(|s| {
-            s.bg(move || theme().primary)
-                .border_color(move || theme().primary)
+        .border_color(move || {
+            if is_selected.get() {
+                theme().primary
+            } else {
+                theme().border
+            }
+        })
+        .bg(move || {
+            if is_selected.get() {
+                theme().primary
+            } else {
+                theme().secondary
+            }
         })
         .active(|s| s.opacity(0.85))
         .child(
             text(label)
                 .text_xs()
-                .text_color(move || theme().secondary_foreground),
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if is_selected.get() {
+                        theme().primary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
         )
 }
 
@@ -85,4 +101,41 @@ pub fn card() -> View {
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)
+}
+
+/// Bottom navigation bar tab item with active-selected state.
+pub fn bottom_nav_tab(
+    label: impl IntoReactive<SharedString>,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let is_selected = computed(selected);
+    button()
+        .on_press(on_press)
+        .selected(move || is_selected.get())
+        .flex_1()
+        .h(px(52.0))
+        .px_3()
+        .items_center()
+        .justify_center()
+        .bg(move || {
+            if is_selected.get() {
+                theme().accent
+            } else {
+                theme().card
+            }
+        })
+        .active(|s| s.opacity(0.85))
+        .child(
+            text(label)
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || {
+                    if is_selected.get() {
+                        theme().primary
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
+        )
 }

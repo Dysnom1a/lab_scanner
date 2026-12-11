@@ -8,6 +8,7 @@ use crate::ui::{card, chip_button, primary_button, text_field};
 pub fn review_page(store: AppStore) -> impl IntoElement {
     let store_demo = store.clone();
     let store_pick = store.clone();
+    let store_json = store.clone();
     let store_file = store.clone();
     let store_save = store.clone();
     let store_list = store.clone();
@@ -23,7 +24,7 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                     card()
                         .flex_col()
                         .child(
-                            text("1. 导入 / 模拟 OCR 识别")
+                            text("1. 导入 / DeepSeek OCR 识别（结果仅供参考，请以医院原始报告为准）")
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme().foreground),
@@ -31,16 +32,53 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                         .child(
                             view()
                                 .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    view().flex_1().min_w(px(220.0)).child(text_field(
+                                        "DEEPSEEK_API_KEY (留空则读取环境变量)",
+                                        {
+                                            let s = store.clone();
+                                            move || s.api_key.get()
+                                        },
+                                        {
+                                            let s = store.clone();
+                                            move |v| s.api_key.set(v.to_owned())
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    view().flex_1().min_w(px(220.0)).child(text_field(
+                                        "代理端点 (默认 api.deepseek.com/v1/tools/ocr)",
+                                        {
+                                            let s = store.clone();
+                                            move || s.ocr_endpoint.get()
+                                        },
+                                        {
+                                            let s = store.clone();
+                                            move |v| s.ocr_endpoint.set(v.to_owned())
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(primary_button("选择本地图片", move || {
-                                    store_pick.pick_and_recognize_local_file();
+                                    store_pick.pick_and_recognize_image();
+                                }))
+                                .child(primary_button("选择 OCR JSON", move || {
+                                    store_json.pick_and_load_ocr_json();
                                 }))
                                 .child(primary_button("加载模拟化验单", move || {
                                     store_demo.load_demo();
                                 }))
                                 .child(
-                                    view().flex_1().child(text_field(
+                                    view().flex_1().min_w(px(180.0)).child(text_field(
                                         "本地图片或 OCR JSON 路径",
                                         {
                                             let s = store.clone();
@@ -69,9 +107,11 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                         .child(
                             view()
                                 .flex_row()
+                                .flex_wrap()
+                                .items_center()
                                 .gap_2()
                                 .child(
-                                    view().flex_1().child(text_field(
+                                    view().flex_1().min_w(px(140.0)).child(text_field(
                                         "检查日期 YYYY-MM-DD",
                                         {
                                             let s = store.clone();
@@ -84,7 +124,7 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                                     )),
                                 )
                                 .child(
-                                    view().flex_1().child(text_field(
+                                    view().flex_1().min_w(px(140.0)).child(text_field(
                                         "医院名称 (可选)",
                                         {
                                             let s = store.clone();
@@ -140,8 +180,10 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                 .child(
                     view()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             text(move || {
                                 let count = store.items.with(|l| l.len());
@@ -204,6 +246,7 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                                     .flex_row()
                                     .items_center()
                                     .justify_between()
+                                    .gap_2()
                                     .active(|s| s.opacity(0.85))
                                     .child(
                                         text(move || {
@@ -221,6 +264,7 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                                                 format!("{label} : {op}{} {unit}", it.raw_value)
                                             })
                                         })
+                                        .flex_1()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || {
@@ -234,6 +278,7 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                                     .child(
                                         view()
                                             .flex_row()
+                                            .flex_wrap()
                                             .items_center()
                                             .gap_2()
                                             .child(
@@ -314,6 +359,7 @@ pub fn review_page(store: AppStore) -> impl IntoElement {
                                     .child(
                                         view()
                                             .flex_row()
+                                            .flex_wrap()
                                             .items_center()
                                             .gap_2()
                                             .child(

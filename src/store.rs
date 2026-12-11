@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::FileFilter;
+use nsh_core::picker::{FilePickRequest, PickRequest, PickedStatus};
 use nsh_core::prelude::*;
 use uuid::Uuid;
 
@@ -11,7 +12,7 @@ use crate::core::database::AppDatabase;
 use crate::core::models::{
     DictionaryBundle, LabRecord, OcrResponse, ParsedLabItem, TrendMatrixData,
 };
-use crate::core::ocr::recognize_local_image;
+use crate::core::ocr::{OcrCallResult, recognize_with_deepseek, recognize_with_deepseek_bytes};
 use crate::core::pipeline::{convert_unit, demo_ocr_response, parse_ocr_response};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,8 @@ pub struct AppStore {
     pub posture: Signal<String>,
     pub hospital: Signal<String>,
     pub ocr_json_path: Signal<String>,
+    pub api_key: Signal<String>,
+    pub ocr_endpoint: Signal<String>,
     pub items: Signal<Vec<ParsedLabItem>>,
     pub status_message: Signal<String>,
     pub trend_matrix: Signal<TrendMatrixData>,
@@ -59,8 +62,12 @@ impl AppStore {
             posture: signal("UNKNOWN".to_owned()),
             hospital: signal(String::new()),
             ocr_json_path: signal(String::new()),
+            api_key: signal(String::new()),
+            ocr_endpoint: signal(String::new()),
             items: signal(Vec::new()),
-            status_message: signal("就绪：可加载模拟化验单或本地 OCR JSON 文件".to_owned()),
+            status_message: signal(
+                "就绪：可加载模拟化验单，或选择本地图片/PDF 调用 DeepSeek OCR".to_owned(),
+            ),
             trend_matrix: signal(matrix),
             dictionary: signal(dict),
             expanded_ids: signal(HashSet::new()),
@@ -95,31 +102,103 @@ impl AppStore {
             .set("已加载模拟化验单（含 1 项低置信度项目待核对）".to_owned());
     }
 
-    pub fn pick_and_recognize_local_file(&self) {
+    pub fn pick_and_recognize_image(&self) {
         let store = self.clone();
         spawn(async move {
-            let dialog = OpenDialog::files().filter(FileFilter::new(
-                "化验单图片 / OCR JSON",
-                ["png", "jpg", "jpeg", "webp", "bmp", "json"],
+            let files = pick_images(PickRequest::new(false, 1)).await;
+            let Some(file) = files.into_iter().next() else {
+                store.status_message.set("已取消选择".to_owned());
+                return;
+            };
+            let bytes = file.data.bytes();
+            if bytes.is_empty() {
+                store
+                    .status_message
+                    .set("读取所选图片失败：文件内容为空".to_owned());
+                return;
+            }
+            let display_name = if file.name.trim().is_empty() {
+                "report.jpg".to_owned()
+            } else {
+                file.name.clone()
+            };
+            store.ocr_json_path.set(display_name.clone());
+            store.status_message.set(format!(
+                "正在调用 DeepSeek OCR 识别: {display_name} ..."
             ));
-            match pick_paths(dialog).await {
-                Ok(Some(paths)) => {
-                    if let Some(first) = paths.into_iter().next() {
-                        let path_str = first.to_string_lossy().into_owned();
-                        store.ocr_json_path.set(path_str);
-                        store.load_local_file();
-                    }
-                }
-                Ok(None) => {
-                    store.status_message.set("已取消选择文件".to_owned());
-                }
-                Err(e) => {
+            let (key, endpoint) = store.ocr_credentials();
+            let res = recognize_with_deepseek_bytes(
+                &display_name,
+                bytes,
+                key.as_deref(),
+                endpoint.as_deref(),
+            );
+            store.apply_ocr_result(&display_name, res);
+        });
+    }
+
+    pub fn pick_and_load_ocr_json(&self) {
+        let store = self.clone();
+        spawn(async move {
+            let req = FilePickRequest::new(false, 1)
+                .filter(FileFilter::new("OCR JSON", ["json"]));
+            let files = pick_files(req).await;
+            let Some(file) = files.into_iter().next() else {
+                store.status_message.set("已取消选择".to_owned());
+                return;
+            };
+            if file.status == PickedStatus::TooLarge {
+                store.status_message.set(format!(
+                    "所选 JSON 文件过大（{} 字节），未读取",
+                    file.len
+                ));
+                return;
+            }
+            let bytes = file.data.bytes();
+            if bytes.is_empty() {
+                store
+                    .status_message
+                    .set("读取所选 JSON 文件失败：文件内容为空".to_owned());
+                return;
+            }
+            let display_name = if file.name.trim().is_empty() {
+                "ocr.json".to_owned()
+            } else {
+                file.name.clone()
+            };
+            store.ocr_json_path.set(display_name.clone());
+            match serde_json::from_slice::<OcrResponse>(bytes) {
+                Ok(ocr) => {
+                    store.apply_ocr(&ocr, &display_name);
                     store
                         .status_message
-                        .set(format!("无法打开系统文件选择器: {e}"));
+                        .set(format!("已解析本地 OCR JSON: {display_name}"));
+                }
+                Err(e) => {
+                    store.status_message.set(format!("JSON 解析失败: {e}"));
                 }
             }
         });
+    }
+
+    fn ocr_credentials(&self) -> (Option<String>, Option<String>) {
+        let key = self.api_key.get_untracked();
+        let endpoint = self.ocr_endpoint.get_untracked();
+        let key_opt = (!key.trim().is_empty()).then_some(key);
+        let endpoint_opt = (!endpoint.trim().is_empty()).then_some(endpoint);
+        (key_opt, endpoint_opt)
+    }
+
+    fn apply_ocr_result(&self, source: &str, result: Result<OcrCallResult, String>) {
+        match result {
+            Ok(res) => {
+                self.apply_ocr(&res.ocr, source);
+                self.status_message.set(res.notice);
+            }
+            Err(e) => {
+                self.status_message.set(e);
+            }
+        }
     }
 
     pub fn load_local_file(&self) {
@@ -155,16 +234,10 @@ impl AppStore {
             }
         } else {
             self.status_message
-                .set(format!("正在使用离线 OCR 识别图片: {path_str} ..."));
-            match recognize_local_image(path) {
-                Ok((ocr, notice)) => {
-                    self.apply_ocr(&ocr, &path_str);
-                    self.status_message.set(notice);
-                }
-                Err(e) => {
-                    self.status_message.set(e);
-                }
-            }
+                .set(format!("正在调用 DeepSeek OCR 识别: {path_str} ..."));
+            let (key, endpoint) = self.ocr_credentials();
+            let res = recognize_with_deepseek(path, key.as_deref(), endpoint.as_deref());
+            self.apply_ocr_result(&path_str, res);
         }
     }
 
